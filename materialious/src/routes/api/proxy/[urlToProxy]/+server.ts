@@ -3,7 +3,7 @@ import { env } from '$env/dynamic/public';
 import { env as privateEnv } from '$env/dynamic/private';
 import { EnvHttpProxyAgent } from 'undici';
 import { MAX_HEADER_SIZE } from '$lib/server/http';
-import { isBotCheck, noteBotCheck } from '$lib/server/botCheck';
+import { isBotCheck, noteBlocked, noteBotCheck } from '$lib/server/botCheck';
 import fs from 'fs';
 import tls from 'tls';
 
@@ -12,6 +12,7 @@ import { parse as tldParse } from 'tldts';
 import {
 	asBrowser,
 	BROWSER_USER_AGENT,
+	isBlockedAnswer,
 	isYouTubeOrGoogleHost
 } from '@materialious/shared/identity';
 import sodium from 'libsodium-wrappers-sumo';
@@ -377,6 +378,12 @@ async function proxyRequest(
 				if (isBotCheck(answer?.playabilityStatus)) noteBotCheck('player');
 			})
 			.catch(() => {});
+	}
+
+	if (isYouTubeOrGoogleHost(urlToProxyObj.host)) {
+		void isBlockedAnswer(response).then((blocked) => {
+			if (blocked) noteBlocked('player');
+		});
 	}
 
 	const responseHeaders = new Headers(response.headers);
