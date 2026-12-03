@@ -45,6 +45,11 @@ export function noteBotCheck(where: string): void {
 	flagEgress(`bot-checked (${where})`);
 }
 
+/** Records that YouTube answered `where` with Google's block page. */
+export function noteBlocked(where: string): void {
+	flagEgress(`blocked ("unusual traffic", ${where})`);
+}
+
 /**
  * How many refused streams within `REFUSALS_WITHIN_MS` say the address is to
  * blame rather than the one token. A refusal on its own is common enough - a

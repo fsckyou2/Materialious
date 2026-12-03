@@ -56,7 +56,7 @@ export function asBrowser(headers: Headers): Headers {
 }
 
 /** `fetch`, with the browser's headers on anything bound for YouTube. */
-export const browserLikeFetch: typeof fetch = (input, init) => {
+export const browserLikeFetch: typeof fetch = async (input, init) => {
 	const url = new URL(input instanceof Request ? input.url : input.toString());
 	if (!isYouTubeOrGoogleHost(url.host)) return fetch(input, init);
 
@@ -64,8 +64,40 @@ export const browserLikeFetch: typeof fetch = (input, init) => {
 		new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
 	);
 
-	return fetch(input, { ...init, headers });
+	const response = await fetch(input, { ...init, headers });
+	void isBlockedAnswer(response).then((blocked) => {
+		if (blocked) blockedListener?.('server');
+	});
+
+	return response;
 };
+
+let blockedListener: ((where: string) => void) | undefined;
+
+/** Who to tell when YouTube answers this server with its block page. */
+export function whenYouTubeBlocks(listener: (where: string) => void): void {
+	blockedListener = listener;
+}
+
+/**
+ * Whether an answer from YouTube is Google's block page - "Sorry... our
+ * systems have detected unusual traffic from your computer network" - which
+ * it serves in place of anything at all to an address it has blocked. Not a
+ * sign-in prompt or a refused stream, so nothing else here noticed: every
+ * video stopped loading and the address was kept for a day (2026-12-02).
+ * Read from a copy, so the caller still has the answer.
+ */
+export async function isBlockedAnswer(response: Response): Promise<boolean> {
+	if (response.url.includes('/sorry/')) return true;
+	if (response.status !== 429 && response.status !== 403) return false;
+	if (!response.headers.get('content-type')?.includes('html')) return response.status === 429;
+
+	try {
+		return /<title>Sorry\.\.\.<\/title>|unusual traffic/i.test(await response.clone().text());
+	} catch {
+		return false;
+	}
+}
 
 /**
  * How long the server's own YouTube visitor lasts.

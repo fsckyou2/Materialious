@@ -8,10 +8,13 @@ import { RateLimiter } from 'sveltekit-rate-limiter/server';
 import sodium from 'libsodium-wrappers-sumo';
 import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici';
 import { MAX_HEADER_SIZE } from '$lib/server/http';
+import { noteBlocked } from '$lib/server/botCheck';
+import { whenYouTubeBlocks } from '@materialious/shared/identity';
 
 // Every fetch the server makes, through HTTPS_PROXY when one is set as before,
 // but able to read YouTube's answers to a browser: see MAX_HEADER_SIZE.
 setGlobalDispatcher(new EnvHttpProxyAgent({ maxHeaderSize: MAX_HEADER_SIZE }));
+whenYouTubeBlocks(noteBlocked);
 
 let captchaKey = '';
 let captchaSignature = '';
