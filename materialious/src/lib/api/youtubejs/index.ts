@@ -14,8 +14,12 @@ let innertubeReady: Promise<Innertube> | undefined;
  * browser could present the same visitor for weeks, which is what YouTube's
  * "confirm you're not a bot" check looks for, and with an ageing client
  * version besides.
+ *
+ * But not much sooner than that: YouTube refuses a new visitor's streams past
+ * the first minute for several minutes after it is made (2026-12-04), so
+ * every new one costs the first video watched with it.
  */
-const SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // Renamed whenever every browser's session should go at once: a visitor made
 // from an address YouTube had bot-flagged stayed refused after the instance
 // moved to another one (2026-11-01, to WARP).
@@ -60,20 +64,4 @@ export async function getInnertube(): Promise<Innertube> {
 	});
 
 	return innertubeReady;
-}
-
-/**
- * Drops the session this browser has been using, so the next request starts
- * another. For a stream YouTube refused: a refusal that a fresh session from
- * the same place does not get has so far always been the session's fault.
- */
-export async function startNewInnertubeSession(): Promise<void> {
-	innertubeReady = undefined;
-
-	try {
-		await new UniversalCache(true).remove('innertube_session_data');
-		localStorage.setItem(SESSION_STARTED_KEY, String(Date.now()));
-	} catch {
-		// Without storage there was no lasting session to drop.
-	}
 }

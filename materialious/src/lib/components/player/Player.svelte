@@ -40,7 +40,6 @@
 	} from '$lib/store';
 	import { setStatusBarColor } from '$lib/theme';
 	import { getVideoYTjs } from '$lib/api/youtubejs/video';
-	import { startNewInnertubeSession } from '$lib/api/youtubejs';
 	import {
 		goToNextVideo,
 		goToPreviousVideo,
@@ -412,10 +411,11 @@
 	let recovering = false;
 
 	/**
-	 * Starts the video over where it got to, with a new session, player response
-	 * and token. The same video from the same address plays with a fresh
-	 * session as often as not, so a refusal is worth a second try; two, since a
-	 * third has never done better than the second.
+	 * Starts the video over where it got to, with a new player response and
+	 * token, but the same session. A new session is a new visitor, whose streams
+	 * YouTube refuses past the first minute for several minutes after it is
+	 * made (2026-12-04): starting one here made sure of the next refusal. Two
+	 * tries, since a third has never done better than the second.
 	 */
 	async function recoverFromRefusal() {
 		if (recovering || !data.video.ytjs) return;
@@ -431,7 +431,6 @@
 		const at = playerElement?.currentTime ?? 0;
 
 		try {
-			await startNewInnertubeSession();
 			data.video = await getVideoYTjs(data.video.videoId);
 			sabrAdapter?.dispose();
 			await loadVideo(at);

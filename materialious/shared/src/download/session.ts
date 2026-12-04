@@ -3,7 +3,6 @@ import type { Types } from 'youtubei.js';
 import {
 	BROWSER_USER_AGENT,
 	browserLikeFetch,
-	egressNow,
 	noteEgress,
 	serverSessionCache
 } from '../identity.js';
@@ -15,9 +14,6 @@ Platform.shim.eval = async (data: Types.BuildScriptResult) => new Function(data.
 
 export async function getDownloadSession(videoId: string): Promise<Innertube> {
 	let poToken: string | undefined;
-
-	// So that the session cache below is one made where the server is now.
-	await egressNow();
 
 	try {
 		poToken = await mintPoTokenInJSDOM(REQUEST_KEY, videoId);
