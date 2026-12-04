@@ -3,7 +3,7 @@ import { WebPoMinter } from 'bgutils-js/webpo';
 import { buildURL, getHeaders, parseLooseJSON } from 'bgutils-js/utils';
 import type { WebPoSignalOutput } from 'bgutils-js/shared-types';
 import type { IRawResponse } from 'youtubei.js';
-import { browserLikeFetch } from './identity.js';
+import { browserLikeFetch, egressNow, sameNetwork } from './identity.js';
 
 export interface InnerTubeChallenge {
 	ytConfig: string;
@@ -13,10 +13,16 @@ export interface InnerTubeChallenge {
 
 const CHALLENGE_TTL_MS = 10 * 60 * 1000;
 
-let cachedChallenge: { fetchedAt: number; challenge: InnerTubeChallenge } | undefined;
+let cachedChallenge:
+	| { fetchedAt: number; egress?: string; challenge: InnerTubeChallenge }
+	| undefined;
 
 export async function fetchInnerTubeChallenge(): Promise<InnerTubeChallenge> {
-	if (cachedChallenge && Date.now() - cachedChallenge.fetchedAt < CHALLENGE_TTL_MS) {
+	const egress = await egressNow();
+	const moved =
+		!!cachedChallenge?.egress && !!egress && !sameNetwork(cachedChallenge.egress, egress);
+
+	if (cachedChallenge && !moved && Date.now() - cachedChallenge.fetchedAt < CHALLENGE_TTL_MS) {
 		return cachedChallenge.challenge;
 	}
 
@@ -66,7 +72,7 @@ export async function fetchInnerTubeChallenge(): Promise<InnerTubeChallenge> {
 	}
 
 	const challenge: InnerTubeChallenge = { ytConfig, challengeResponse, interpreterJavascript };
-	cachedChallenge = { fetchedAt: Date.now(), challenge };
+	cachedChallenge = { fetchedAt: Date.now(), egress, challenge };
 
 	return challenge;
 }
