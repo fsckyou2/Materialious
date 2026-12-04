@@ -5,8 +5,8 @@
 # answers "Sign in to confirm you're not a bot", or refuses a run of streams
 # (src/lib/server/botCheck.ts).
 # This runs beside it, with the Docker socket, the app's data directory at
-# /data and WARP's at /warp, and re-registers WARP when that file changes,
-# which is what has got a working address back every time so far.
+# /data and WARP's at /warp, and re-registers WARP when that file changes -
+# until it has an address in another /64 that YouTube answers.
 
 FLAG=/data/egress-flag.json
 STATE=/warp/last-rotation
@@ -23,6 +23,9 @@ GRACE=120
 # Old registrations kept, for going back to one by hand.
 KEEP_OLD=10
 
+# New registrations tried in one go before settling for the last.
+TRIES=5
+
 log() { echo "$(date -u +%FT%TZ) $*"; }
 
 modified() { stat -c %Y "$1" 2>/dev/null || echo 0; }
@@ -35,23 +38,58 @@ exit_address() {
 
 health() { docker inspect -f '{{.State.Health.Status}}' "$WARP" 2>/dev/null; }
 
-rotate() {
-	log "YouTube flagged $(exit_address): $(cat "$FLAG" 2>/dev/null); re-registering WARP"
+# The /64 an IPv6 address is in: what YouTube flags and blocks, so a new
+# address inside it is no new address at all.
+network() { echo "$1" | cut -d: -f1-4; }
 
+# What YouTube makes of this server now: "200 ok" when it answers as it
+# should, its status and "blocked" when it serves Google's block page.
+youtube_answer() {
+	docker exec "$APP" node -e '
+const body = JSON.stringify({ context: { client: { clientName: "WEB", clientVersion: "2.20261123.08.00", hl: "en", gl: "US" } }, videoId: "dQw4w9WgXcQ" });
+fetch("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", {
+	method: "POST", body, signal: AbortSignal.timeout(10000),
+	headers: { "content-type": "application/json", "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36" }
+}).then(async (r) => console.log(r.status, /unusual traffic|<title>Sorry/.test(await r.text()) ? "blocked" : "ok"))
+	.catch((e) => console.log("failed", e.cause?.code || e.name))' 2>/dev/null || echo "failed"
+}
+
+reregister() {
 	docker stop "$WARP" >/dev/null
 	old="/warp/old-reg-$(date +%s)"
 	mkdir -p "$old"
 	mv /warp/reg.json /warp/conf.json "$old"/ 2>/dev/null
 	docker start "$WARP" >/dev/null
-	date +%s >"$STATE"
 
 	for _ in $(seq 1 60); do
 		[ "$(health)" = healthy ] && break
 		sleep 3
 	done
+}
 
-	log "WARP is $(health), going out at $(exit_address)"
+# A new registration often lands in the /64 of the one it replaces, which
+# YouTube went on blocking: twice in a row on 2026-12-04, with nothing
+# playing until a third. So keep going until the new address is somewhere
+# else and YouTube answers from it.
+rotate() {
+	flagged=$(exit_address)
+	log "YouTube flagged $flagged: $(cat "$FLAG" 2>/dev/null); re-registering WARP"
 
+	for try in $(seq 1 "$TRIES"); do
+		reregister
+		now_at=$(exit_address)
+
+		if [ "$(network "$now_at")" = "$(network "$flagged")" ]; then
+			log "WARP is $(health), going out at $now_at, the same network as before ($try of $TRIES)"
+			continue
+		fi
+
+		answer=$(youtube_answer)
+		log "WARP is $(health), going out at $now_at, where YouTube answers $answer ($try of $TRIES)"
+		[ "$answer" = "200 ok" ] && break
+	done
+
+	date +%s >"$STATE"
 	ls -1dt /warp/old-reg-* 2>/dev/null | tail -n +$((KEEP_OLD + 1)) | xargs -r rm -rf
 }
 
