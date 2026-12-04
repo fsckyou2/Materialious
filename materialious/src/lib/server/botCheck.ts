@@ -60,6 +60,14 @@ export function noteBlocked(where: string): void {
 const REFUSALS_IN_A_RUN = 3;
 const REFUSALS_WITHIN_MS = 30 * 60 * 1000;
 
+/**
+ * How many different videos a run must be of. One video refused over and
+ * over says something about that video, not the address: one that stopped at
+ * the same minute on every try, while others played from the same address,
+ * had a good exit replaced within five minutes of getting it (2026-12-04).
+ */
+const REFUSED_VIDEOS_IN_A_RUN = 2;
+
 /** The same refusal reported several times over is one refusal. */
 const SAME_REFUSAL_WITHIN_MS = 15_000;
 
@@ -85,11 +93,13 @@ export function noteRefusal(videoId: string, where: string): void {
 
 	refusals.push({ at: now, videoId });
 
-	if (refusals.length >= REFUSALS_IN_A_RUN) {
-		const videos = new Set(refusals.map((refusal) => refusal.videoId)).size;
+	const videos = new Set(refusals.map((refusal) => refusal.videoId)).size;
+
+	if (refusals.length >= REFUSALS_IN_A_RUN && videos >= REFUSED_VIDEOS_IN_A_RUN) {
+		const streams = refusals.length;
 		refusals = [];
 		flagEgress(
-			`refused ${REFUSALS_IN_A_RUN} streams of ${videos} video${videos === 1 ? '' : 's'}` +
+			`refused ${streams} streams of ${videos} videos` +
 				` within ${REFUSALS_WITHIN_MS / 60_000} minutes (last ${where})`
 		);
 	}

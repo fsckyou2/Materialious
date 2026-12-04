@@ -13,9 +13,11 @@ STATE=/warp/last-rotation
 WARP=${WARP_CONTAINER:-ix-materialious-warp-1}
 APP=${APP_CONTAINER:-ix-materialious-materialious-1}
 
-# A new exit is kept at least this long, so an exit that is flagged on
-# arrival, or a WARP pool that is flagged throughout, is not churned.
-COOLDOWN=${COOLDOWN_SECONDS:-1800}
+# A new exit is kept at least this long, so that a WARP pool flagged
+# throughout is not churned. Short, since a rotation now ends only on an
+# exit YouTube answers: half an hour left an exit blocked on arrival - after
+# a deploy restarted WARP - blocked for that long (2026-12-04).
+COOLDOWN=${COOLDOWN_SECONDS:-300}
 
 # Flags written about the old exit by requests still in flight.
 GRACE=120
