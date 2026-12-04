@@ -166,22 +166,46 @@ let lastEgress: string | undefined;
  * within a registration and is replaced by the watchdog, so an address heard
  * only from sessions went on being reported for weeks after it had gone.
  */
-const EGRESS_CHECK_EVERY_MS = 5 * 60 * 1000;
+const EGRESS_CHECK_EVERY_MS = 30 * 1000;
 
 let egressCheckedAt = 0;
+let egressCheck: Promise<void> | undefined;
 
 /** Asks Cloudflare, which the server goes out through, where it is seen from. */
-function checkEgress(): void {
-	if (Date.now() - egressCheckedAt < EGRESS_CHECK_EVERY_MS) return;
+function checkEgress(): Promise<void> {
+	if (egressCheck) return egressCheck;
+	if (Date.now() - egressCheckedAt < EGRESS_CHECK_EVERY_MS) return Promise.resolve();
 	egressCheckedAt = Date.now();
 
-	fetch('https://cloudflare.com/cdn-cgi/trace', { signal: AbortSignal.timeout(5_000) })
+	egressCheck = fetch('https://cloudflare.com/cdn-cgi/trace', {
+		signal: AbortSignal.timeout(5_000)
+	})
 		.then((response) => response.text())
 		.then((trace) => {
 			const seen = trace.match(/^ip=(.+)$/m)?.[1];
 			if (seen) recordEgress(seen, 'Cloudflare');
 		})
-		.catch(() => {});
+		.catch(() => {})
+		.finally(() => {
+			egressCheck = undefined;
+		});
+
+	return egressCheck;
+}
+
+/**
+ * Where the server goes out from now, checked with Cloudflare unless it was
+ * within the last half a minute.
+ *
+ * Asked before anything is made that YouTube ties to an address - a
+ * session, a BotGuard challenge - so that nothing made on an address the
+ * watchdog has just left is used from the next one. A visitor and challenge
+ * kept from a blocked address had every stream refused at a minute for ten
+ * minutes after the move (2026-12-04).
+ */
+export async function egressNow(): Promise<string | undefined> {
+	await checkEgress();
+	return lastEgress;
 }
 
 /**
