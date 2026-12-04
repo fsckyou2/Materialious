@@ -1,8 +1,13 @@
-export async function webPoTokenMinter(requestKey: string, visitorData: string): Promise<string> {
+export async function webPoTokenMinter(
+	requestKey: string,
+	visitorData: string,
+	fresh = false
+): Promise<string> {
 	const resp = await fetch('/api/poToken/', {
 		body: JSON.stringify({
 			requestKey,
-			visitorData
+			visitorData,
+			...(fresh ? { fresh } : {})
 		}),
 		method: 'POST'
 	});
