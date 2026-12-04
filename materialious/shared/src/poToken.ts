@@ -91,6 +91,20 @@ export async function mintPoToken(
 	visitorData: string,
 	challengeResponse: IRawResponse
 ): Promise<string> {
+	return (await mintPoTokenAndSay(requestKey, visitorData, challengeResponse)).poToken;
+}
+
+/** A PO token, and how long the integrity token it was minted from was. */
+export interface MintedPoToken {
+	poToken: string;
+	integrityTokenLength: number;
+}
+
+export async function mintPoTokenAndSay(
+	requestKey: string,
+	visitorData: string,
+	challengeResponse: IRawResponse
+): Promise<MintedPoToken> {
 	if (!challengeResponse.bgChallenge) {
 		throw new Error('Could not get BotGuard challenge');
 	}
@@ -142,5 +156,8 @@ export async function mintPoToken(
 		webPoSignalOutput
 	);
 
-	return await webPoMinter.mintAsWebsafeString(decodeURIComponent(visitorData));
+	return {
+		poToken: await webPoMinter.mintAsWebsafeString(decodeURIComponent(visitorData)),
+		integrityTokenLength: integrityToken.length
+	};
 }
