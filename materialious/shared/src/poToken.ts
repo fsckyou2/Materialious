@@ -91,20 +91,30 @@ export async function mintPoToken(
 	visitorData: string,
 	challengeResponse: IRawResponse
 ): Promise<string> {
-	return (await mintPoTokenAndSay(requestKey, visitorData, challengeResponse)).poToken;
+	const { minter } = await createPoMinter(requestKey, challengeResponse);
+	return await minter.mintAsWebsafeString(decodeURIComponent(visitorData));
 }
 
-/** A PO token, and how long the integrity token it was minted from was. */
-export interface MintedPoToken {
-	poToken: string;
+/** A minter for PO tokens, and what YouTube said of the integrity token behind it. */
+export interface PoMinter {
+	minter: WebPoMinter;
 	integrityTokenLength: number;
+	/** How long YouTube says the integrity token is good for, in seconds. */
+	ttlSecs: number;
+	/** How long before then to get a new one, in seconds. */
+	refreshSecs: number;
 }
 
-export async function mintPoTokenAndSay(
+/**
+ * Runs a challenge, has YouTube judge it, and makes a minter from the
+ * integrity token it gives - which mints a PO token for any binding, for as
+ * long as that integrity token is good. Must be run with the interpreter's
+ * browser globals in place.
+ */
+export async function createPoMinter(
 	requestKey: string,
-	visitorData: string,
 	challengeResponse: IRawResponse
-): Promise<MintedPoToken> {
+): Promise<PoMinter> {
 	if (!challengeResponse.bgChallenge) {
 		throw new Error('Could not get BotGuard challenge');
 	}
@@ -151,13 +161,15 @@ export async function mintPoTokenAndSay(
 			` ${websafeFallbackToken ? 'with' : 'no'} fallback`
 	);
 
-	const webPoMinter = await WebPoMinter.create(
+	const minter = await WebPoMinter.create(
 		{ integrityToken, estimatedTtlSecs, mintRefreshThreshold, websafeFallbackToken },
 		webPoSignalOutput
 	);
 
 	return {
-		poToken: await webPoMinter.mintAsWebsafeString(decodeURIComponent(visitorData)),
-		integrityTokenLength: integrityToken.length
+		minter,
+		integrityTokenLength: integrityToken.length,
+		ttlSecs: estimatedTtlSecs,
+		refreshSecs: mintRefreshThreshold
 	};
 }

@@ -50,10 +50,12 @@ function platformMinter(): (requestKey: string, visitorData: string) => Promise<
 }
 
 /**
- * A new playback token bound to `videoId`, from a new BotGuard challenge: for
- * when YouTube has said it does not accept the one a stream started with.
+ * A new playback token bound to `videoId`, from a new minter where the token
+ * is minted on this server: for when YouTube has said it does not accept the
+ * one a stream started with.
  */
 export function mintStreamingPoToken(videoId: string): Promise<string> {
+	if (Capacitor.getPlatform() === 'web') return webPoTokenMinter(REQUEST_KEY, videoId, true);
 	return platformMinter()(REQUEST_KEY, videoId);
 }
 
