@@ -65,8 +65,12 @@ function isShortKind(length: number): boolean {
 	return length === Math.min(...lengths) && length < Math.max(...lengths);
 }
 
-/** Mints tried for one token before settling for the shortest of them. */
-const MINT_ATTEMPTS = 6;
+/**
+ * Mints tried for one token before settling for the shortest of them. Each
+ * takes under half a second, and with eight in ten long, six had a quarter
+ * of tokens settle for one (2026-12-04).
+ */
+const MINT_ATTEMPTS = 12;
 
 async function mintGood(requestKey: string, visitorData: string): Promise<string> {
 	let shortest: MintedPoToken | undefined;
