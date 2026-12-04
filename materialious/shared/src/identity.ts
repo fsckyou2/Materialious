@@ -103,12 +103,17 @@ export async function isBlockedAnswer(response: Response): Promise<boolean> {
  * How long the server's own YouTube visitor lasts.
  *
  * The server's sessions were kept on disk by the library and only replaced
- * when the library changed version, so one visitor - made on whatever address
- * the server had then, and naming that address in every request as its
- * remoteHost - went on being used from every address after it. A visitor made
- * on an address YouTube had flagged carried the flag to the next one.
+ * when the library changed version, so one visitor went on for weeks.
+ *
+ * Nor is it replaced any sooner, though: YouTube refuses every stream a new
+ * visitor asks for past its first minute, for several minutes after the
+ * visitor is made, from any address. A visitor ten minutes old streamed from
+ * an address WARP had only just given the server, while every visitor made
+ * there was refused; and the hourly new visitor, and the new one made on each
+ * move of address, had each move followed by refusals that were taken for
+ * the address and moved it again (2026-12-04).
  */
-const SERVER_SESSION_MAX_AGE_MS = 60 * 60 * 1000;
+const SERVER_SESSION_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * A cache for youtubei.js that is kept in memory, and only there.
@@ -137,22 +142,17 @@ export class MemoryCache {
 	}
 }
 
-let serverCache: { cache: MemoryCache; createdAt: number; egress?: string } | undefined;
+let serverCache: { cache: MemoryCache; createdAt: number } | undefined;
 
 /**
  * The cache the server's InnerTube sessions share: in memory only, and
- * replaced with an empty one, and so a new visitor, every hour - and as soon
- * as the server is known to be going out from another network, so that a
- * visitor is never seen from two.
+ * replaced with an empty one, and so a new visitor, once a day. Kept when the
+ * server moves to another address: a visitor that has aged streams from the
+ * new one, and a new visitor would not for minutes.
  */
 export function serverSessionCache(): MemoryCache {
-	const egress = currentEgress();
-	const moved = !!serverCache?.egress && !!egress && !sameNetwork(serverCache.egress, egress);
-
-	if (!serverCache || moved || Date.now() - serverCache.createdAt > SERVER_SESSION_MAX_AGE_MS) {
-		serverCache = { cache: new MemoryCache(), createdAt: Date.now(), egress };
-	} else if (!serverCache.egress) {
-		serverCache.egress = egress;
+	if (!serverCache || Date.now() - serverCache.createdAt > SERVER_SESSION_MAX_AGE_MS) {
+		serverCache = { cache: new MemoryCache(), createdAt: Date.now() };
 	}
 
 	return serverCache.cache;

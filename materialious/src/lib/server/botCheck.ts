@@ -61,10 +61,10 @@ const REFUSALS_IN_A_RUN = 3;
 const REFUSALS_WITHIN_MS = 30 * 60 * 1000;
 
 /**
- * How many different videos a run must be of. One video refused over and
- * over says something about that video, not the address: one that stopped at
- * the same minute on every try, while others played from the same address,
- * had a good exit replaced within five minutes of getting it (2026-12-04).
+ * How many different videos a run must be of. One video retried over and
+ * over is no run: one that stopped at the same minute on every try had a good
+ * exit replaced within five minutes of getting it (2026-12-04) - refused, as
+ * it turned out, for a visitor too new, which no new address helps with.
  */
 const REFUSED_VIDEOS_IN_A_RUN = 2;
 
