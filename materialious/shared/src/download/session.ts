@@ -12,11 +12,16 @@ const REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
 
 Platform.shim.eval = async (data: Types.BuildScriptResult) => new Function(data.output)();
 
-export async function getDownloadSession(videoId: string): Promise<Innertube> {
+/**
+ * A session for streaming `videoId` from the server, with a token bound to it.
+ * `fresh` mints that token from a new minter rather than the one kept: for
+ * when YouTube has refused a stream played with the kept one's tokens.
+ */
+export async function getDownloadSession(videoId: string, fresh = false): Promise<Innertube> {
 	let poToken: string | undefined;
 
 	try {
-		poToken = await mintPoTokenInJSDOM(REQUEST_KEY, videoId);
+		poToken = await mintPoTokenInJSDOM(REQUEST_KEY, videoId, fresh);
 	} catch (err) {
 		console.warn('Failed to mint PO token for download session:', err);
 	}

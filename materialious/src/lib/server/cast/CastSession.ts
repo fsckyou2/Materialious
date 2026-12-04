@@ -297,13 +297,14 @@ export class CastSession {
 	 */
 	private static async fetchVideo(
 		videoId: string,
-		youtubeCookie: string | undefined
+		youtubeCookie: string | undefined,
+		freshToken = false
 	): Promise<{
 		innertube: Innertube;
 		info: YT.VideoInfo | Mixins.MediaInfo;
 		streamingPoToken?: string;
 	}> {
-		let innertube = await getDownloadSession(videoId);
+		let innertube = await getDownloadSession(videoId, freshToken);
 		let info = await innertube.getInfo(videoId);
 		let streamingPoToken: string | undefined;
 
@@ -714,9 +715,13 @@ export class CastSession {
 		const attempt = this.restarts;
 
 		this.restarting = this.takeTurn(async () => {
+			// With a token from a new minter: one from the minter kept for every
+			// token was refused again on both starts over, and the television
+			// stopped at 1:00 for good (2026-12-04).
 			const { innertube, info, streamingPoToken } = await CastSession.fetchVideo(
 				this.videoId,
-				this.youtubeCookie
+				this.youtubeCookie,
+				true
 			);
 
 			if (!info.streaming_data) {
