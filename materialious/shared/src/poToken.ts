@@ -128,6 +128,15 @@ export async function mintPoToken(
 		throw new Error('Could not get integrity token');
 	}
 
+	// What kind of integrity token YouTube gave, never the token: some come
+	// back that every stream played with is refused a minute in, reportedly
+	// told apart by their length (Brainicism/bgutil-ytdlp-pot-provider#285).
+	console.info(
+		`[poToken] integrity token of ${integrityToken.length} characters,` +
+			` good for ${estimatedTtlSecs} s, refresh at ${mintRefreshThreshold} s,` +
+			` ${websafeFallbackToken ? 'with' : 'no'} fallback`
+	);
+
 	const webPoMinter = await WebPoMinter.create(
 		{ integrityToken, estimatedTtlSecs, mintRefreshThreshold, websafeFallbackToken },
 		webPoSignalOutput
