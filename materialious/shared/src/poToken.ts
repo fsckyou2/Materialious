@@ -3,7 +3,7 @@ import { WebPoMinter } from 'bgutils-js/webpo';
 import { buildURL, getHeaders, parseLooseJSON } from 'bgutils-js/utils';
 import type { WebPoSignalOutput } from 'bgutils-js/shared-types';
 import type { IRawResponse } from 'youtubei.js';
-import { browserLikeFetch, egressNow, sameNetwork } from './identity.js';
+import { browserLikeFetch } from './identity.js';
 
 export interface InnerTubeChallenge {
 	ytConfig: string;
@@ -11,21 +11,43 @@ export interface InnerTubeChallenge {
 	interpreterJavascript: string;
 }
 
-const CHALLENGE_TTL_MS = 10 * 60 * 1000;
+/**
+ * The BotGuard interpreter, by its URL. The URL changes with the script, so
+ * one fetched is good for as long as YouTube names it.
+ *
+ * Only that is kept. The challenge itself - the program the interpreter runs -
+ * is meant to be run once: upstream Materialious found tokens minted from a
+ * kept one left "attestation pending" (stream protection status 2) and their
+ * streams refused a minute in (Materialious/Materialious@9c66f5c5), which is
+ * how every stream here went on 2026-12-04, when one was kept ten minutes.
+ */
+const interpreters = new Map<string, string>();
+const INTERPRETERS_KEPT = 4;
 
-let cachedChallenge:
-	| { fetchedAt: number; egress?: string; challenge: InnerTubeChallenge }
-	| undefined;
+async function fetchInterpreter(url: string): Promise<string> {
+	const kept = interpreters.get(url);
+	if (kept) return kept;
 
-export async function fetchInnerTubeChallenge(): Promise<InnerTubeChallenge> {
-	const egress = await egressNow();
-	const moved =
-		!!cachedChallenge?.egress && !!egress && !sameNetwork(cachedChallenge.egress, egress);
-
-	if (cachedChallenge && !moved && Date.now() - cachedChallenge.fetchedAt < CHALLENGE_TTL_MS) {
-		return cachedChallenge.challenge;
+	const response = await browserLikeFetch(url);
+	if (!response.ok) {
+		throw new Error('Unable to fetch interpreter');
 	}
 
+	const interpreterJavascript = await response.text();
+	if (!interpreterJavascript) {
+		throw new Error('Could not load VM');
+	}
+
+	interpreters.set(url, interpreterJavascript);
+	while (interpreters.size > INTERPRETERS_KEPT) {
+		interpreters.delete(interpreters.keys().next().value!);
+	}
+
+	return interpreterJavascript;
+}
+
+/** A new BotGuard challenge from YouTube's page, for one token. */
+export async function fetchInnerTubeChallenge(): Promise<InnerTubeChallenge> {
 	const pageResponse = await browserLikeFetch('https://www.youtube.com/', {
 		headers: {
 			accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
@@ -59,22 +81,9 @@ export async function fetchInnerTubeChallenge(): Promise<InnerTubeChallenge> {
 		challengeResponse.bgChallenge.interpreterUrl
 			.privateDoNotAccessOrElseTrustedResourceUrlWrappedValue;
 
-	const bgScriptResponse = await browserLikeFetch(`https:${interpreterUrl}`);
+	const interpreterJavascript = await fetchInterpreter(`https:${interpreterUrl}`);
 
-	if (!bgScriptResponse.ok) {
-		throw new Error('Unable to fetch interpreter');
-	}
-
-	const interpreterJavascript = await bgScriptResponse.text();
-
-	if (!interpreterJavascript) {
-		throw new Error('Could not load VM');
-	}
-
-	const challenge: InnerTubeChallenge = { ytConfig, challengeResponse, interpreterJavascript };
-	cachedChallenge = { fetchedAt: Date.now(), egress, challenge };
-
-	return challenge;
+	return { ytConfig, challengeResponse, interpreterJavascript };
 }
 
 export async function mintPoToken(

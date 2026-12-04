@@ -49,6 +49,14 @@ function platformMinter(): (requestKey: string, visitorData: string) => Promise<
 	}
 }
 
+/**
+ * A new playback token bound to `videoId`, from a new BotGuard challenge: for
+ * when YouTube has said it does not accept the one a stream started with.
+ */
+export function mintStreamingPoToken(videoId: string): Promise<string> {
+	return platformMinter()(REQUEST_KEY, videoId);
+}
+
 /** The pair `vb=1`, as it is encoded inside a format's xtags. */
 const VB_TAG = String.fromCharCode(0x0a, 0x02, 0x76, 0x62, 0x12, 0x01, 0x31);
 

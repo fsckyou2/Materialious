@@ -194,21 +194,6 @@ function checkEgress(): Promise<void> {
 }
 
 /**
- * Where the server goes out from now, checked with Cloudflare unless it was
- * within the last half a minute.
- *
- * Asked before anything is made that YouTube ties to an address - a
- * session, a BotGuard challenge - so that nothing made on an address the
- * watchdog has just left is used from the next one. A visitor and challenge
- * kept from a blocked address had every stream refused at a minute for ten
- * minutes after the move (2026-12-04).
- */
-export async function egressNow(): Promise<string | undefined> {
-	await checkEgress();
-	return lastEgress;
-}
-
-/**
  * The address the server was last seen at, if it has been: by Cloudflare,
  * checked again every few minutes, or by YouTube in a session's remoteHost.
  */
