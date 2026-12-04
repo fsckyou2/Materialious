@@ -100,11 +100,27 @@ rotate() {
 
 log "watching $FLAG for $WARP"
 
+# The address a flag names, if it names one.
+flagged_at() { sed -n 's/.*"egress":"\([^"]*\)".*/\1/p' "$FLAG" 2>/dev/null; }
+
+# Whether the flag is news: written after the last rotation, and either well
+# after it or about the exit WARP has now. One about the new exit written
+# within the grace was taken for the old one's and left: refusals a minute
+# after a rotation kept the new exit, refused, for good (2026-12-04).
+flag_is_news() {
+	written=$(modified "$FLAG")
+	[ "$written" -gt "$last" ] || return 1
+	[ "$written" -gt $((last + GRACE)) ] && return 0
+
+	named=$(flagged_at)
+	[ -n "$named" ] && [ "$(network "$named")" = "$(network "$(exit_address)")" ]
+}
+
 while true; do
 	last=$(cat "$STATE")
 	now=$(date +%s)
 
-	if [ "$(modified "$FLAG")" -gt $((last + GRACE)) ] && [ $((now - last)) -ge "$COOLDOWN" ]; then
+	if [ $((now - last)) -ge "$COOLDOWN" ] && flag_is_news; then
 		rotate
 	fi
 
