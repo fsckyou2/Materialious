@@ -45,6 +45,9 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
 	private cacheManager?: CacheManager;
 	private abortController?: AbortController;
 
+	/** Told the stream protection status each answer from the server gives. */
+	public onProtectionStatus?: (status: number) => void;
+
 	private requestFilter?: (
 		type: shaka.net.NetworkingEngine.RequestType,
 		request: shaka.extern.Request,
@@ -198,6 +201,9 @@ export class ShakaPlayerAdapter implements SabrPlayerAdapter {
 		const sabrUmpReader = new SabrUmpProcessor(requestMetadata, this.cacheManager);
 
 		const checkResultIntegrity = (result: UmpProcessingResult) => {
+			const protection = requestMetadata.streamInfo?.streamProtectionStatus?.status;
+			if (protection !== undefined) this.onProtectionStatus?.(protection);
+
 			if (
 				!result.data &&
 				(!!requestMetadata.error ||

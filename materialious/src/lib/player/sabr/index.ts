@@ -5,6 +5,16 @@ import { ShakaPlayerAdapter } from './ShakaPlayerAdapter';
 import { Constants, YT } from 'youtubei.js';
 import { buildSabrFormat } from 'googlevideo/utils';
 import { isUnrestrictedPlatform } from '$lib/misc';
+import { mintStreamingPoToken } from '$lib/api/youtubejs/video';
+
+/**
+ * How soon after one new token another may be asked for. YouTube says status 2
+ * on every answer while a token is pending, several a second.
+ */
+const REMINT_EVERY_MS = 15_000;
+
+/** New tokens asked for in one stream, at most. */
+const REMINTS = 6;
 
 /**
  * What the streaming side did lately - how it was set up, what a reload came
@@ -28,8 +38,9 @@ export async function injectSabr(
 ): Promise<SabrStreamingAdapter | null> {
 	if (!video.ytjs || !isUnrestrictedPlatform()) return null;
 
+	const playerAdapter = new ShakaPlayerAdapter();
 	const sabrAdapter = new SabrStreamingAdapter({
-		playerAdapter: new ShakaPlayerAdapter(),
+		playerAdapter,
 		clientInfo: {
 			osName: video.ytjs.innertube.session.context.client.osName,
 			osVersion: video.ytjs.innertube.session.context.client.osVersion,
@@ -50,8 +61,36 @@ export async function injectSabr(
 	});
 
 	// This video's own token, not whichever video was loaded last.
-	const streamingPoToken = video.ytjs.streamingPoToken ?? '';
+	let streamingPoToken = video.ytjs.streamingPoToken ?? '';
 	sabrAdapter.onMintPoToken(async () => streamingPoToken);
+
+	// A token YouTube has not accepted ("attestation pending", status 2) gets
+	// the stream a minute of video and then nothing; one it has refused
+	// (status 3) gets nothing more. A new one, from a new challenge, is asked
+	// for at once and sent with every request after it, as upstream and
+	// googlevideo's own SabrStream do: kept to the one token instead, every
+	// stream stopped at 1:00 from every address (2026-12-04).
+	let remints = 0;
+	let remintedAt = 0;
+	let reminting = false;
+	playerAdapter.onProtectionStatus = (status) => {
+		if (status < 2 || reminting || remints >= REMINTS) return;
+		if (Date.now() - remintedAt < REMINT_EVERY_MS) return;
+
+		reminting = true;
+		remints++;
+		remintedAt = Date.now();
+		note('remint', { status, remints });
+
+		mintStreamingPoToken(video.videoId)
+			.then((token) => {
+				if (token) streamingPoToken = token;
+			})
+			.catch((error) => console.warn('Could not mint a new playback token:', error))
+			.finally(() => {
+				reminting = false;
+			});
+	};
 
 	sabrAdapter.onReloadPlayerResponse(async (reloadContext) => {
 		if (!video.ytjs) return;
