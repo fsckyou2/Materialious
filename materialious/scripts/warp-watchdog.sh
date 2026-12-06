@@ -28,6 +28,12 @@ KEEP_OLD=10
 # New registrations tried in one go before settling for the last.
 TRIES=5
 
+# How long WARP may stay unhealthy before it is restarted. It once lost its
+# connection ("Failed to perform happy eyeballs") and stayed down two hours,
+# every request to YouTube failing, with no flag for this to act on
+# (2026-12-06).
+UNHEALTHY_LIMIT=${UNHEALTHY_SECONDS:-180}
+
 log() { echo "$(date -u +%FT%TZ) $*"; }
 
 modified() { stat -c %Y "$1" 2>/dev/null || echo 0; }
@@ -95,6 +101,23 @@ rotate() {
 	ls -1dt /warp/old-reg-* 2>/dev/null | tail -n +$((KEEP_OLD + 1)) | xargs -r rm -rf
 }
 
+# WARP down: restart it, and if that does not bring it back, register anew.
+revive() {
+	log "WARP has been $(health) for ${UNHEALTHY_LIMIT}s or more; restarting it"
+	docker restart "$WARP" >/dev/null
+	for _ in $(seq 1 40); do
+		[ "$(health)" = healthy ] && break
+		sleep 3
+	done
+
+	if [ "$(health)" != healthy ]; then
+		log "WARP is still $(health) after a restart; re-registering it"
+		reregister
+	fi
+
+	log "WARP is $(health), going out at $(exit_address), where YouTube answers $(youtube_answer)"
+}
+
 # A flag from before the watchdog first ran is history, not news.
 [ -s "$STATE" ] || date +%s >"$STATE"
 
@@ -116,9 +139,18 @@ flag_is_news() {
 	[ -n "$named" ] && [ "$(network "$named")" = "$(network "$(exit_address)")" ]
 }
 
+healthy_at=$(date +%s)
+
 while true; do
 	last=$(cat "$STATE")
 	now=$(date +%s)
+
+	if [ "$(health)" = healthy ]; then
+		healthy_at=$now
+	elif [ $((now - healthy_at)) -ge "$UNHEALTHY_LIMIT" ]; then
+		revive
+		healthy_at=$(date +%s)
+	fi
 
 	if [ $((now - last)) -ge "$COOLDOWN" ] && flag_is_news; then
 		rotate
