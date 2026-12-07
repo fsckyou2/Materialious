@@ -13,11 +13,18 @@ STATE=/warp/last-rotation
 WARP=${WARP_CONTAINER:-ix-materialious-warp-1}
 APP=${APP_CONTAINER:-ix-materialious-materialious-1}
 
-# A new exit is kept at least this long, so that a WARP pool flagged
-# throughout is not churned. Short, since a rotation now ends only on an
-# exit YouTube answers: half an hour left an exit blocked on arrival - after
-# a deploy restarted WARP - blocked for that long (2026-12-04).
-COOLDOWN=${COOLDOWN_SECONDS:-300}
+# A new exit is kept at least this long against flags from the app, so that
+# a WARP pool flagged throughout is not churned. Short, since a rotation ends
+# only on an exit YouTube answers. Blocks this finds itself ignore it.
+COOLDOWN=${COOLDOWN_SECONDS:-60}
+
+# How often the flag file and WARP's health are looked at. Every 30s left a
+# blocked exit in place half a minute after the app said so (2026-12-07).
+POLL=${POLL_SECONDS:-5}
+
+# How often YouTube is asked, from here, whether it is blocking this server,
+# so a block is found before a video someone is watching runs into it.
+PROBE_EVERY=${PROBE_SECONDS:-60}
 
 # Flags written about the old exit by requests still in flight.
 GRACE=120
@@ -46,6 +53,22 @@ exit_address() {
 
 health() { docker inspect -f '{{.State.Health.Status}}' "$WARP" 2>/dev/null; }
 
+# Whether WARP says it is connected: known at once, where Docker's health
+# check runs only every 20s.
+connected() { docker exec "$WARP" warp-cli --accept-tos status 2>/dev/null | grep -q Connected; }
+
+# Waits for WARP to connect and for the app to get out through it.
+wait_for_warp() {
+	for _ in $(seq 1 90); do
+		connected && break
+		sleep 1
+	done
+	for _ in $(seq 1 15); do
+		[ "$(exit_address)" != unknown ] && break
+		sleep 1
+	done
+}
+
 # The /64 an IPv6 address is in: what YouTube flags and blocks, so a new
 # address inside it is no new address at all.
 network() { echo "$1" | cut -d: -f1-4; }
@@ -63,17 +86,16 @@ fetch("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", {
 }
 
 reregister() {
-	docker stop "$WARP" >/dev/null
+	docker stop -t 2 "$WARP" >/dev/null
 	old="/warp/old-reg-$(date +%s)"
 	mkdir -p "$old"
 	mv /warp/reg.json /warp/conf.json "$old"/ 2>/dev/null
 	docker start "$WARP" >/dev/null
-
-	for _ in $(seq 1 60); do
-		[ "$(health)" = healthy ] && break
-		sleep 3
-	done
+	wait_for_warp
 }
+
+# Whether an answer from youtube_answer is a block, not a failure to reach it.
+is_blocked() { case "$1" in *blocked | 429*) return 0 ;; esac; return 1; }
 
 # A new registration often lands in the /64 of the one it replaces, which
 # YouTube went on blocking: twice in a row on 2026-12-04, with nothing
@@ -81,19 +103,19 @@ reregister() {
 # else and YouTube answers from it.
 rotate() {
 	flagged=$(exit_address)
-	log "YouTube flagged $flagged: $(cat "$FLAG" 2>/dev/null); re-registering WARP"
+	log "YouTube flagged $flagged: $1; re-registering WARP"
 
 	for try in $(seq 1 "$TRIES"); do
 		reregister
 		now_at=$(exit_address)
 
 		if [ "$(network "$now_at")" = "$(network "$flagged")" ]; then
-			log "WARP is $(health), going out at $now_at, the same network as before ($try of $TRIES)"
+			log "WARP is $(connected && echo connected || echo down), going out at $now_at, the same network as before ($try of $TRIES)"
 			continue
 		fi
 
 		answer=$(youtube_answer)
-		log "WARP is $(health), going out at $now_at, where YouTube answers $answer ($try of $TRIES)"
+		log "WARP is $(connected && echo connected || echo down), going out at $now_at, where YouTube answers $answer ($try of $TRIES)"
 		[ "$answer" = "200 ok" ] && break
 	done
 
@@ -104,18 +126,15 @@ rotate() {
 # WARP down: restart it, and if that does not bring it back, register anew.
 revive() {
 	log "WARP has been $(health) for ${UNHEALTHY_LIMIT}s or more; restarting it"
-	docker restart "$WARP" >/dev/null
-	for _ in $(seq 1 40); do
-		[ "$(health)" = healthy ] && break
-		sleep 3
-	done
+	docker restart -t 2 "$WARP" >/dev/null
+	wait_for_warp
 
-	if [ "$(health)" != healthy ]; then
-		log "WARP is still $(health) after a restart; re-registering it"
+	if ! connected; then
+		log "WARP is still down after a restart; re-registering it"
 		reregister
 	fi
 
-	log "WARP is $(health), going out at $(exit_address), where YouTube answers $(youtube_answer)"
+	log "WARP is $(connected && echo connected || echo down), going out at $(exit_address), where YouTube answers $(youtube_answer)"
 }
 
 # A flag from before the watchdog first ran is history, not news.
@@ -140,6 +159,7 @@ flag_is_news() {
 }
 
 healthy_at=$(date +%s)
+probed_at=0
 
 while true; do
 	last=$(cat "$STATE")
@@ -153,8 +173,16 @@ while true; do
 	fi
 
 	if [ $((now - last)) -ge "$COOLDOWN" ] && flag_is_news; then
-		rotate
+		rotate "$(cat "$FLAG" 2>/dev/null)"
+		healthy_at=$(date +%s)
+	elif [ $((now - probed_at)) -ge "$PROBE_EVERY" ]; then
+		probed_at=$now
+		answer=$(youtube_answer)
+		if is_blocked "$answer"; then
+			rotate "YouTube answers $answer to this watchdog"
+			healthy_at=$(date +%s)
+		fi
 	fi
 
-	sleep 30
+	sleep "$POLL"
 done
