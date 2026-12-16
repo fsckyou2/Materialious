@@ -63,6 +63,9 @@ const AGE_UNIT_SPELLINGS: [RegExp, keyof typeof AGE_UNITS][] = [
 
 const AGE = /(\d+)\s*([a-z]+)\s+ago/i;
 
+/** A view count, "9.9K views" or just "812". */
+const VIEW_COUNT = /^\d[\d.,]*\s*[KMB]?(\s+views?)?$/i;
+
 /** How a listing names the channels a video was made with, after the first. */
 const COLLABORATORS = /^and\s+\S/;
 
@@ -759,16 +762,35 @@ function fromTile(tile: RawTile | undefined, channelId: string): BrowseVideo | n
 	const videoId = tile.contentId ?? tile.onSelectCommand?.watchEndpoint?.videoId;
 	if (!videoId) return null;
 
+	// Each line's items, with any "812 views•10 months ago" run together split
+	// into its parts.
 	const lines = (tile.metadata?.tileMetadataRenderer?.lines ?? []).map((line) =>
-		(line.lineRenderer?.items ?? []).map((item) => rawText(item.lineItemRenderer?.text))
+		(line.lineRenderer?.items ?? []).flatMap((item) =>
+			rawText(item.lineItemRenderer?.text).split(/(?<=\S)\s*•\s*(?=\S)/)
+		)
 	);
 
-	// The first line names everybody - "Nicole & Ben's Worx Maker Vlogs and
-	// Ben's Worx" - and the second is the views and the age, in words.
-	const byline = (lines[0] ?? []).join('');
-	const stats = lines[1] ?? [];
-	const age = stats.find((text) => secondsSincePublished(text) !== null) ?? '';
-	const views = stats.find((text) => /views?$/i.test(text)) ?? '';
+	// YouTube lays these lines out more than one way. It used to put everybody
+	// on the first line - "Nicole & Ben's Worx Maker Vlogs and Ben's Worx" - and
+	// "10K views • 3 days ago" on the second. Now it may put it all on one line,
+	// "The Songery · 812 · 10mo ago" with the views a bare number by an icon, or
+	// leave the names out and give only "812 views•10 months ago", which was
+	// read as the channel's name (2026-12-15). So each part is known by what it
+	// looks like rather than by where it sits, and the names are what is left.
+	const isAge = (text: string) => secondsSincePublished(text) !== null;
+	const isViews = (text: string) => VIEW_COUNT.test(text.trim());
+	const items = lines.flat();
+	const age = items.find(isAge) ?? '';
+	const views = items.find(isViews) ?? '';
+	const byline =
+		lines
+			.map((line) =>
+				line
+					.filter((text) => !isAge(text) && !isViews(text))
+					.join('')
+					.replace(/^[\s•·]+|[\s•·]+$/g, '')
+			)
+			.find((names) => names !== '') ?? '';
 
 	const header = tile.header?.tileHeaderRenderer;
 	const time = header?.thumbnailOverlays?.find(
@@ -1587,7 +1609,19 @@ function loadSavedFeeds(): void {
 
 	for (const [key, channel] of (saved.channels ?? []).slice(-MAX_CACHED_CHANNELS)) {
 		const { more, ...rest } = channel;
-		if (!feedCache.has(key)) feedCache.set(key, { ...rest, next: more ? FROM_THE_TAB : null });
+		if (feedCache.has(key)) continue;
+
+		// Saved while the television layout's views and age were being read as
+		// the channel's name (2026-12-15): put away nameless, and asked for again.
+		const misread = (video: BrowseVideo) => secondsSincePublished(video.author) !== null;
+		const named = (video: BrowseVideo) => (misread(video) ? { ...video, author: '' } : video);
+		if (rest.videos.some(misread) || rest.collaborations?.some(misread)) {
+			rest.videos = rest.videos.map(named);
+			rest.collaborations = rest.collaborations?.map(named);
+			rest.at = 0;
+		}
+
+		feedCache.set(key, { ...rest, next: more ? FROM_THE_TAB : null });
 	}
 
 	console.log(`browse: brought back ${feedCache.size} channels from ${file}`);
