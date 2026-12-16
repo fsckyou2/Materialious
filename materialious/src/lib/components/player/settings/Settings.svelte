@@ -4,9 +4,13 @@
 	let playerCurrentVideoTrack: shaka.extern.VideoTrack | undefined = $state(undefined);
 	let playerCurrentAudioTrack: shaka.extern.AudioTrack | undefined = $state(undefined);
 
+	// The track the user pinned, or undefined while ABR picks (Auto). Under ABR
+	// the "active" track is whatever is being fetched, which can be minutes of
+	// buffer ahead of what is on screen, so it is not shown as the quality.
 	export function setActiveVideoTrack(player: shaka.Player) {
-		const videoTracks = player.getVideoTracks();
-		playerCurrentVideoTrack = videoTracks.find((track) => track.active);
+		playerCurrentVideoTrack = player.getConfiguration().abr.enabled
+			? undefined
+			: player.getVideoTracks().find((track) => track.active);
 	}
 
 	export function setActiveAudioTrack(player: shaka.Player) {
@@ -29,6 +33,21 @@
 	let playerLoop = $state($playerAlwaysLoopStore);
 	let settingsOpen = $state(false);
 	let settingsButton: HTMLButtonElement | undefined = $state();
+	// Height of the frames actually being shown, for the Auto label.
+	let playingHeight = $state(0);
+
+	$effect(() => {
+		const element = playerElement;
+		if (!element) return;
+		const update = () => (playingHeight = (element as HTMLVideoElement).videoHeight || 0);
+		update();
+		element.addEventListener('resize', update);
+		element.addEventListener('loadedmetadata', update);
+		return () => {
+			element.removeEventListener('resize', update);
+			element.removeEventListener('loadedmetadata', update);
+		};
+	});
 
 	function onSettingsClick(e: MouseEvent) {
 		if ((e.target as HTMLElement).closest('menu')) return;
@@ -84,7 +103,7 @@
 						{#if playerCurrentVideoTrack}
 							{playerCurrentVideoTrack.height}p
 						{:else}
-							{$_('player.controls.auto')}
+							{$_('player.controls.auto')}{playingHeight ? ` (${playingHeight}p)` : ''}
 						{/if}
 					</span>
 				</nav>
@@ -142,7 +161,7 @@
 				role="presentation"
 				onclick={() => {
 					playerSettings = 'root';
-					player.configure({ abr: true });
+					player.configure({ abr: { enabled: true } });
 					playerCurrentVideoTrack = undefined;
 				}}
 			>
@@ -159,6 +178,8 @@
 					role="presentation"
 					onclick={() => {
 						playerSettings = 'root';
+						// ABR left on would replace the pick at its next decision.
+						player.configure({ abr: { enabled: false } });
 						player.selectVideoTrack(track, true);
 						setActiveVideoTrack(player);
 					}}
