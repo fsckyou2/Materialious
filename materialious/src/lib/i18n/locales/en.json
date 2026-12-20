@@ -99,7 +99,8 @@
 		"playlists": "Playlists",
 		"channels": "Channels",
 		"shorts": "Shorts",
-		"streams": "Streams"
+		"streams": "Streams",
+		"live": "Live"
 	},
 	"watchParty": {
 		"start": "Start a watch party",

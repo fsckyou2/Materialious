@@ -63,7 +63,8 @@ export async function getFeedFromInstance(
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
 				channelIds,
-				kind: 'videos',
+				// Shorts and past streams too: the page filters them itself.
+				kind: 'all',
 				offset: Math.max(0, (page - 1) * maxResults),
 				limit: maxResults,
 				freshWithinSeconds: options.freshWithinSeconds

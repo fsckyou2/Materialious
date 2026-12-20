@@ -14,12 +14,18 @@
 	import { resolve } from '$app/paths';
 	import { _ } from '$lib/i18n';
 	import PageLoading from '$lib/components/PageLoading.svelte';
+	import VideoKindFilter from '$lib/components/VideoKindFilter.svelte';
+	import { isOfKinds, subscriptionKindsStore } from '$lib/videoKind';
 
 	let currentPage = 1;
 
 	// A feed left open in a background tab catches up when it is looked at.
 	onMount(refreshWhenSeenAgain);
-	let videos: (VideoBase | Video | PlaylistPageVideo)[] = $derived($feedCacheStore.subscription);
+	let videos: (VideoBase | Video | PlaylistPageVideo)[] = $derived(
+		($feedCacheStore.subscription ?? []).filter((video) =>
+			isOfKinds(video, $subscriptionKindsStore)
+		)
+	);
 
 	async function loadMore(event: InfiniteEvent) {
 		currentPage++;
@@ -38,7 +44,12 @@
 	}
 </script>
 
-<nav class="right-align">
+<nav class="wrap">
+	<VideoKindFilter
+		kinds={$subscriptionKindsStore}
+		onchange={(kinds) => subscriptionKindsStore.set(kinds)}
+	/>
+	<div class="max"></div>
 	<!-- Fetches every channel again rather than serving what the instance holds,
 	     for somebody who knows a video has just gone up. -->
 	<button
