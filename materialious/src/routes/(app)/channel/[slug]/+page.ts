@@ -1,28 +1,15 @@
-import { getChannel, getChannelContent } from '$lib/api/index';
-import type { ChannelContentVideos, Video } from '$lib/api/model';
-import { excludeDuplicateFeeds } from '$lib/feed';
+import { getChannel, getChannelUploads } from '$lib/api/index';
+import type { ChannelContentVideos } from '$lib/api/model';
+import { uploadsKey } from '$lib/api/uploads';
 import { watchForStall } from '$lib/diagnostics/stallWatch';
 import { channelCacheStore } from '$lib/store';
+import { channelKindsStore } from '$lib/videoKind';
 import { error } from '@sveltejs/kit';
 import { get } from 'svelte/store';
 
 export function load({ params }) {
-	const currentChannelCache = get(channelCacheStore);
-
-	if (params.slug in currentChannelCache) {
-		getChannelContent(params.slug, {
-			type: 'videos'
-		}).then((channelContent) => {
-			if (!('videos' in currentChannelCache[params.slug].displayContent)) return;
-
-			(currentChannelCache[params.slug].displayContent.videos as ChannelContentVideos).videos =
-				excludeDuplicateFeeds(
-					(currentChannelCache[params.slug].displayContent.videos as ChannelContentVideos).videos,
-					(channelContent as ChannelContentVideos).videos
-				) as Video[];
-		});
-		return;
-	}
+	// Coming back to a channel shows what was there, scrolled where it was.
+	if (params.slug in get(channelCacheStore)) return;
 
 	const detailsSettled = watchForStall({ phase: 'channel', id: params.slug });
 
@@ -38,17 +25,23 @@ export function load({ params }) {
 					error(500, errorMessage);
 				}
 
-				const displayContent = await getChannelContent(params.slug, {
-					type: 'videos'
-				});
+				const kinds = get(channelKindsStore);
+				let uploads: ChannelContentVideos;
+				try {
+					uploads = await getChannelUploads(params.slug, kinds, 'newest');
+				} catch {
+					// The channel is still worth showing; the page asks again for
+					// its uploads when the filters change.
+					uploads = { videos: [] };
+				}
 
 				detailsSettled();
 
 				channelCacheStore.set({
-					...currentChannelCache,
+					...get(channelCacheStore),
 					[params.slug]: {
 						channel: channel,
-						displayContent: { videos: displayContent }
+						displayContent: { [uploadsKey(kinds, 'newest')]: uploads }
 					}
 				});
 			})()

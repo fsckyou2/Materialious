@@ -22,6 +22,8 @@ import type {
 	CommentsOptions,
 	ChannelOptions,
 	ChannelContent,
+	ChannelContentTypes,
+	ChannelContentVideos,
 	VideoWatchHistory
 } from './model';
 import { commentsSetDefaults, searchSetDefaults, useEngineFallback } from './misc';
@@ -31,6 +33,16 @@ import { getSearchSuggestionsYTjs } from './youtubejs/searchSuggestions';
 import { getResolveUrlYTjs } from './youtubejs/misc';
 import { getCommentsYTjs } from './youtubejs/comments';
 import { getChannelContentYTjs, getChannelYTjs } from './youtubejs/channel';
+import { getChannelUploadsYTjs } from './youtubejs/uploads';
+import {
+	asChannelContent,
+	mergePagers,
+	newestKey,
+	popularKey,
+	type Pager,
+	type UploadsSort
+} from './uploads';
+import type { VideoKind } from '$lib/videoKind';
 import {
 	amSubscribedYTjs,
 	deleteUnsubscribeYTjs,
@@ -198,6 +210,55 @@ export async function getChannelContent(
 	}
 
 	return getChannelContentInvidious(channelId, options, fetchOptions);
+}
+
+/**
+ * A channel's videos, shorts and streams as one listing, narrowed to the kinds
+ * asked for - all of them when none are.
+ */
+export async function getChannelUploads(
+	channelId: string,
+	kinds: VideoKind[],
+	sort: UploadsSort
+): Promise<ChannelContentVideos> {
+	if (isYTBackend() || useEngineFallback('ChannelContent')) {
+		return getChannelUploadsYTjs(channelId, kinds, sort);
+	}
+
+	// Invidious has a tab of each kind and sorts each, so those are merged.
+	const tabs: Record<VideoKind, ChannelContentTypes> = {
+		videos: 'videos',
+		shorts: 'shorts',
+		live: 'streams'
+	};
+
+	const tabPager =
+		(type: ChannelContentTypes, continuation?: string): Pager =>
+		async () => {
+			let content: ChannelContent;
+			try {
+				content = await getChannelContentInvidious(channelId, { type, sortBy: sort, continuation });
+			} catch {
+				return { items: [], next: null };
+			}
+
+			const items = 'videos' in content ? content.videos : [];
+			const next =
+				content.continuation && content.continuation !== continuation && items.length
+					? tabPager(type, content.continuation)
+					: null;
+
+			return { items, next };
+		};
+
+	const wanted: VideoKind[] = kinds.length ? kinds : ['videos', 'shorts', 'live'];
+
+	return asChannelContent(
+		mergePagers(
+			wanted.map((kind) => tabPager(tabs[kind])),
+			sort === 'popular' ? popularKey : newestKey
+		)
+	);
 }
 
 export async function searchChannelContent(

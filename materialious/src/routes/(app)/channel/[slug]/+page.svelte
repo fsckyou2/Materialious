@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { getChannelContent, searchChannelContent } from '$lib/api';
-	import type { ChannelContent, ChannelContentTypes, ChannelSortBy } from '$lib/api/model';
+	import { getChannelContent, getChannelUploads, searchChannelContent } from '$lib/api';
+	import type { ChannelContent, ChannelContentVideos } from '$lib/api/model';
+	import { uploadsKey, type UploadsSort } from '$lib/api/uploads';
 	import PageLoading from '$lib/components/PageLoading.svelte';
 	import { proxyGoogleImage } from '$lib/images';
 	import { cleanNumber } from '$lib/numbers';
@@ -13,206 +14,283 @@
 	import { isYTBackend } from '$lib/misc';
 	import Share from '$lib/components/Share.svelte';
 	import { resolve } from '$app/paths';
+	import VideoKindFilter from '$lib/components/VideoKindFilter.svelte';
+	import { channelKindsStore, type VideoKind } from '$lib/videoKind';
+	import { get } from 'svelte/store';
+	import { untrack } from 'svelte';
 
-	let tab: ChannelContentTypes = $state('videos');
+	// Videos, shorts and streams are one tab, narrowed by the filters above it;
+	// playlists are the other.
+	let tab: 'uploads' | 'playlists' = $state('uploads');
 
-	let sortBy: ChannelSortBy = $state('newest');
-	const sortByOptions: ChannelSortBy[] = ['newest', 'oldest', 'popular'];
+	// Oldest first went when YouTube took the sort off channels' tabs: what is
+	// left is what the channel's own lists of uploads come in.
+	let sortBy: UploadsSort = $state('newest');
+	const sortByOptions: UploadsSort[] = ['newest', 'popular'];
 
 	let showSearch: boolean = $state(false);
 	let channelSearch: string = $state('');
 
-	let displayContent: ChannelContent | undefined = $state(undefined);
+	// Not deeply reactive: it carries the function that reads the next page,
+	// and is replaced whole rather than changed in place.
+	let displayContent: ChannelContent | undefined = $state.raw(undefined);
 
 	let channelSearchDebounce: ReturnType<typeof setTimeout>;
 
-	$effect(() => {
-		if ($channelCacheStore[page.params.slug]) {
-			displayContent = $channelCacheStore[page.params.slug].displayContent.videos;
+	/** Which load is the latest, so an older one that answers late is ignored. */
+	let request = 0;
+
+	/** Changes with each new listing, so the scroller starts over for it. */
+	let listing = $state(0);
+
+	function remember(slug: string, key: string, content: ChannelContent) {
+		channelCacheStore.update((cache) =>
+			cache[slug]
+				? {
+						...cache,
+						[slug]: {
+							...cache[slug],
+							displayContent: { ...cache[slug].displayContent, [key]: content }
+						}
+					}
+				: cache
+		);
+	}
+
+	async function showUploads() {
+		const slug = page.params.slug;
+		const cached = get(channelCacheStore)[slug];
+		if (!cached) return;
+
+		tab = 'uploads';
+		const kinds = get(channelKindsStore);
+		const key = uploadsKey(kinds, sortBy);
+
+		const mine = ++request;
+		listing++;
+
+		if (cached.displayContent[key]) {
+			displayContent = cached.displayContent[key];
+			return;
 		}
+
+		displayContent = undefined;
+
+		let content: ChannelContentVideos;
+		try {
+			content = await getChannelUploads(slug, kinds, sortBy);
+		} catch {
+			content = { videos: [] };
+		}
+
+		remember(slug, key, content);
+		if (mine === request && slug === page.params.slug) displayContent = content;
+	}
+
+	async function showPlaylists() {
+		const slug = page.params.slug;
+		tab = 'playlists';
+
+		const mine = ++request;
+		listing++;
+		displayContent = undefined;
+
+		const content = await getChannelContent(slug, { type: 'playlists' });
+		if (mine === request && slug === page.params.slug) displayContent = content;
+	}
+
+	function changeKinds(kinds: VideoKind[]) {
+		channelKindsStore.set(kinds);
+		showUploads();
+	}
+
+	function changeSort(sort: UploadsSort) {
+		sortBy = sort;
+		showUploads();
+	}
+
+	// Each channel opens on its uploads, once its details have arrived.
+	let shownFor: string | undefined;
+	$effect(() => {
+		const slug = page.params.slug;
+		if (!$channelCacheStore[slug] || shownFor === slug) return;
+
+		shownFor = slug;
+		untrack(() => showUploads());
 	});
 
 	async function searchChannel() {
 		if (channelSearchDebounce) clearTimeout(channelSearchDebounce);
 
 		if (channelSearch.trim() === '') {
-			displayContent = $channelCacheStore[page.params.slug].displayContent.videos;
+			showUploads();
 			return;
 		}
 
 		channelSearchDebounce = setTimeout(async () => {
-			displayContent = {
-				videos: await searchChannelContent(page.params.slug, channelSearch)
-			};
+			const mine = ++request;
+			const videos = await searchChannelContent(page.params.slug, channelSearch);
+			if (mine !== request) return;
+			listing++;
+			displayContent = { videos };
 		}, 200);
 	}
 
 	async function loadMore(event: InfiniteEvent) {
-		if (typeof displayContent === 'undefined') return;
+		const shown = displayContent;
+		if (typeof shown === 'undefined') return;
 
-		let completed: boolean;
-		let newContent: ChannelContent;
-		if (displayContent.getContinuation) {
-			newContent = await displayContent.getContinuation();
-			displayContent.getContinuation = newContent.getContinuation;
+		const slug = page.params.slug;
+		const mine = request;
 
-			completed = newContent.getContinuation === undefined;
+		let more: ChannelContent;
+		if (shown.getContinuation) {
+			more = await shown.getContinuation();
+		} else if (tab === 'playlists' && shown.continuation) {
+			more = await getChannelContent(slug, { type: 'playlists', continuation: shown.continuation });
+			// Invidious hands the same token back at the end.
+			if (more.continuation === shown.continuation) more.continuation = undefined;
 		} else {
-			if (typeof displayContent.continuation === 'undefined') {
-				event.detail.complete();
-				return;
-			}
-
-			newContent = await getChannelContent(page.params.slug, {
-				type: tab,
-				continuation: displayContent.continuation,
-				sortBy: sortBy
-			});
-
-			completed = displayContent.continuation === newContent.continuation;
-			displayContent.continuation = newContent.continuation;
+			event.detail.complete();
+			return;
 		}
 
-		if ('videos' in newContent && 'videos' in displayContent) {
-			if (completed) {
-				event.detail.complete();
-			} else {
-				event.detail.loaded();
-			}
+		// Something else was asked for while this page was on its way.
+		if (mine !== request || displayContent !== shown) return;
 
-			displayContent.videos = [...displayContent.videos, ...newContent.videos];
-		} else if ('playlists' in displayContent && 'playlists' in newContent) {
-			if (completed) {
-				event.detail.complete();
-			} else {
-				event.detail.loaded();
-			}
-
-			displayContent.playlists = [...displayContent.playlists, ...newContent.playlists];
+		let next: ChannelContent;
+		if ('videos' in shown && 'videos' in more) {
+			next = {
+				videos: [...shown.videos, ...more.videos],
+				continuation: more.continuation,
+				getContinuation: more.getContinuation
+			};
+		} else if ('playlists' in shown && 'playlists' in more) {
+			next = {
+				playlists: [...shown.playlists, ...more.playlists],
+				continuation: more.continuation,
+				getContinuation: more.getContinuation
+			};
+		} else {
+			event.detail.complete();
+			return;
 		}
-	}
 
-	async function changeTab(newTab: 'videos' | 'playlists' | 'streams' | 'shorts') {
-		tab = newTab;
-		displayContent = undefined;
-		displayContent = await getChannelContent(page.params.slug, { type: tab });
+		displayContent = next;
+
+		// Kept with the channel, so coming back to it picks up where it was
+		// rather than from a first page whose next page has already been read.
+		if (tab === 'uploads' && channelSearch.trim() === '') {
+			remember(slug, uploadsKey(get(channelKindsStore), sortBy), next);
+		}
+
+		if (next.getContinuation || (tab === 'playlists' && next.continuation)) {
+			event.detail.loaded();
+		} else {
+			event.detail.complete();
+		}
 	}
 
 	let bannerSrc = $derived(
 		proxyGoogleImage($channelCacheStore[page.params.slug]?.channel?.authorBanners?.[0]?.url ?? '')
 	);
+
+	let channelTabs = $derived($channelCacheStore[page.params.slug]?.channel.tabs ?? []);
+	let hasUploads = $derived(
+		channelTabs.length === 0 ||
+			channelTabs.some((name) => name === 'videos' || name === 'shorts' || name === 'streams')
+	);
 </script>
 
 {#if $channelCacheStore[page.params.slug]}
-<div class="padding">
-	<img src={bannerSrc} width="100%" alt="Channel banner" />
-	<div class="description">
-		<div>
-			<Author
-				channel={{
-					...$channelCacheStore[page.params.slug].channel,
-					subCountText: cleanNumber($channelCacheStore[page.params.slug].channel.subCount)
-				}}
-			/>
-			<p style="width: 60vw;max-height: 150px;overflow: scroll;">
-				<!-- eslint-disable-next-line svelte/no-at-html-tags -->
-				{@html $channelCacheStore[page.params.slug].channel.description}
-			</p>
-		</div>
-		{#if !$isAndroidTvStore}
-			<Share
-				iconOnly={false}
-				shares={[
-					{
-						type: 'materialious',
-						path: resolve('/channel/[channelId]', {
-							channelId: page.params.slug
-						})
-					},
-					{
-						type: 'youtube',
-						path: `/channel/${page.params.slug}`
-					},
-					{
-						type: 'invidious',
-						path: `/channel/${page.params.slug}`
-					},
-					{
-						type: 'invidious redirect',
-						path: `/channel/${page.params.slug}`
-					}
-				]}
-			/>
-		{/if}
-	</div>
-
-	<div class="tabs left-align scroll">
-		{#if $channelCacheStore[page.params.slug].channel.tabs.includes('videos')}
-			<a class:active={tab === 'videos'} onclick={() => changeTab('videos')} href="#video">
-				<i>movie</i>
-				<span>{$_('videoTabs.videos')}</span>
-			</a>
-		{/if}
-		{#if $channelCacheStore[page.params.slug].channel.tabs.includes('shorts')}
-			<a class:active={tab === 'shorts'} onclick={() => changeTab('shorts')} href="#short">
-				<i>smartphone</i>
-				<span>{$_('videoTabs.shorts')}</span>
-			</a>
-		{/if}
-		{#if $channelCacheStore[page.params.slug].channel.tabs.includes('streams')}
-			<a class:active={tab === 'streams'} onclick={() => changeTab('streams')} href="#stream">
-				<i>stream</i>
-				<span>{$_('videoTabs.streams')}</span>
-			</a>
-		{/if}
-		{#if $channelCacheStore[page.params.slug].channel.tabs.includes('playlists')}
-			<a class:active={tab === 'playlists'} onclick={() => changeTab('playlists')} href="#playlist">
-				<i>playlist_add_check</i>
-				<span>{$_('videoTabs.playlists')}</span>
-			</a>
-		{/if}
-	</div>
-
-	<div class="grid">
-		<div class="s12 m9 l9">
-			<nav class="group">
-				{#each sortByOptions as sortingOption (sortingOption)}
-					<button
-						class="no-round"
-						onclick={async () => {
-							sortBy = sortingOption;
-
-							displayContent = await getChannelContent(page.params.slug, {
-								type: tab,
-								sortBy: sortBy
-							});
-						}}
-						class:active={sortBy === sortingOption}>{$_(sortingOption)}</button
-					>
-				{/each}
-			</nav>
-		</div>
-		{#if !isYTBackend()}
-			<div class="s12 m3 l3">
-				{#if showSearch}
-					<div class="field suffix prefix suffix small no-margin surface-variant">
-						<i class="front">search</i><input
-							bind:value={channelSearch}
-							oninput={searchChannel}
-							type="text"
-							placeholder={$_('searchPlaceholder')}
-						/>
-					</div>
-				{:else}
-					<nav class="right-align m l">
-						<button onclick={() => (showSearch = true)}><i>search</i></button>
-					</nav>
-					<button class="s" onclick={() => (showSearch = true)}><i>search</i></button>
-				{/if}
+	<div class="padding">
+		<img src={bannerSrc} width="100%" alt="Channel banner" />
+		<div class="description">
+			<div>
+				<Author
+					channel={{
+						...$channelCacheStore[page.params.slug].channel,
+						subCountText: cleanNumber($channelCacheStore[page.params.slug].channel.subCount)
+					}}
+				/>
+				<p style="width: 60vw;max-height: 150px;overflow: scroll;">
+					<!-- eslint-disable-next-line svelte/no-at-html-tags -->
+					{@html $channelCacheStore[page.params.slug].channel.description}
+				</p>
 			</div>
+			{#if !$isAndroidTvStore}
+				<Share
+					iconOnly={false}
+					shares={[
+						{
+							type: 'materialious',
+							path: resolve('/channel/[channelId]', {
+								channelId: page.params.slug
+							})
+						},
+						{
+							type: 'youtube',
+							path: `/channel/${page.params.slug}`
+						},
+						{
+							type: 'invidious',
+							path: `/channel/${page.params.slug}`
+						},
+						{
+							type: 'invidious redirect',
+							path: `/channel/${page.params.slug}`
+						}
+					]}
+				/>
+			{/if}
+		</div>
+
+		<div class="tabs left-align scroll">
+			{#if hasUploads}
+				<a class:active={tab === 'uploads'} onclick={() => showUploads()} href="#video">
+					<i>movie</i>
+					<span>{$_('videoTabs.videos')}</span>
+				</a>
+			{/if}
+			{#if channelTabs.includes('playlists')}
+				<a class:active={tab === 'playlists'} onclick={() => showPlaylists()} href="#playlist">
+					<i>playlist_add_check</i>
+					<span>{$_('videoTabs.playlists')}</span>
+				</a>
+			{/if}
+		</div>
+
+		{#if tab === 'uploads'}
+			<div class="space"></div>
+			<nav class="wrap">
+				<VideoKindFilter kinds={$channelKindsStore} onchange={changeKinds} />
+				<div class="max"></div>
+				<nav class="group">
+					{#each sortByOptions as sortingOption (sortingOption)}
+						<button
+							class="no-round"
+							onclick={() => changeSort(sortingOption)}
+							class:active={sortBy === sortingOption}>{$_(sortingOption)}</button
+						>
+					{/each}
+				</nav>
+				{#if !isYTBackend()}
+					{#if showSearch}
+						<div class="field suffix prefix small no-margin surface-variant">
+							<i class="front">search</i><input
+								bind:value={channelSearch}
+								oninput={searchChannel}
+								type="text"
+								placeholder={$_('searchPlaceholder')}
+							/>
+						</div>
+					{:else}
+						<button onclick={() => (showSearch = true)}><i>search</i></button>
+					{/if}
+				{/if}
+			</nav>
 		{/if}
 	</div>
-</div>
 {/if}
 
 {#if displayContent}
@@ -221,7 +299,7 @@
 	{:else}
 		<ItemsList items={displayContent.playlists} />
 	{/if}
-	<InfiniteLoading on:infinite={loadMore} />
+	<InfiniteLoading identifier={listing} on:infinite={loadMore} />
 {:else}
 	<PageLoading />
 {/if}

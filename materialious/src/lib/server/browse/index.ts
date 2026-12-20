@@ -23,6 +23,7 @@ import { rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { env } from '$env/dynamic/private';
 import { getBrowseSession } from './session';
+import { secondsSincePublished, VIEW_COUNT } from '$lib/age';
 import { publishedDates } from './publishedDates';
 import { shortsThumbnailUrl, thumbnailUrlForVideoId } from '$lib/api/thumbnails';
 
@@ -35,63 +36,8 @@ function secondsFromLabel(label: string | undefined): number {
 	return parts.reduce((total, part) => total * 60 + part, 0);
 }
 
-const AGE_UNITS: Record<string, number> = {
-	second: 1,
-	minute: 60,
-	hour: 3600,
-	day: 86_400,
-	week: 604_800,
-	month: 2_629_800,
-	year: 31_557_600
-};
-
-/**
- * Every way YouTube has been seen to spell a unit, longest first.
- *
- * Months come before minutes, so that the "mo" in "7mo ago" is not read as an
- * "m" with something left over.
- */
-const AGE_UNIT_SPELLINGS: [RegExp, keyof typeof AGE_UNITS][] = [
-	[/^(seconds?|secs?|s)$/i, 'second'],
-	[/^(months?|mos?)$/i, 'month'],
-	[/^(minutes?|mins?|m)$/i, 'minute'],
-	[/^(hours?|hrs?|h)$/i, 'hour'],
-	[/^(days?|d)$/i, 'day'],
-	[/^(weeks?|wks?|w)$/i, 'week'],
-	[/^(years?|yrs?|y)$/i, 'year']
-];
-
-const AGE = /(\d+)\s*([a-z]+)\s+ago/i;
-
-/** A view count, "9.9K views" or just "812". */
-const VIEW_COUNT = /^\d[\d.,]*\s*[KMB]?(\s+views?)?$/i;
-
 /** How a listing names the channels a video was made with, after the first. */
 const COLLABORATORS = /^and\s+\S/;
-
-/**
- * Turns YouTube's "3 days ago", or the "3d ago" it has since moved to, into an
- * age in seconds.
- *
- * The short form arrived without notice and none of it was read, so every
- * video lost its age at once and a feed of a hundred and sixty channels came
- * out in whatever order the channels answered in. Both spellings are read now.
- *
- * Anything it cannot read - a scheduled premiere, a live badge, a language this
- * instance does not run in - comes back null, and sorts to the end rather than
- * pretending to be new.
- */
-export function secondsSincePublished(text: string | undefined): number | null {
-	if (!text) return null;
-
-	const match = text.match(AGE);
-	if (!match) return null;
-
-	const unit = AGE_UNIT_SPELLINGS.find(([spelling]) => spelling.test(match[2]))?.[1];
-	if (!unit) return null;
-
-	return Number(match[1]) * AGE_UNITS[unit];
-}
 
 function bestThumbnail(thumbnails: { url: string; width?: number }[] | undefined): string | null {
 	if (!thumbnails?.length) return null;
@@ -669,7 +615,10 @@ type RawThumbnails = { thumbnails?: { url: string; width?: number }[] };
 type RawTile = {
 	contentId?: string;
 	contentType?: string;
-	onSelectCommand?: { watchEndpoint?: { videoId?: string } };
+	onSelectCommand?: {
+		watchEndpoint?: { videoId?: string };
+		reelWatchEndpoint?: { videoId?: string };
+	};
 	header?: {
 		tileHeaderRenderer?: {
 			thumbnail?: RawThumbnails;
@@ -754,12 +703,18 @@ async function rawRequest(endpoint: string, body: Record<string, unknown>): Prom
  */
 const VIDEOS_SHELF = 'Videos';
 const COLLABORATIONS_SHELF = 'Collaborations';
+const SHORTS_SHELF = 'Shorts';
+const PAST_STREAMS_SHELF = 'Past live streams';
 
 /** One video tile off the television layout, credited to the channel it is on. */
 function fromTile(tile: RawTile | undefined, channelId: string): BrowseVideo | null {
-	if (tile?.contentType !== 'TILE_CONTENT_TYPE_VIDEO') return null;
+	const short = tile?.contentType === 'TILE_CONTENT_TYPE_SHORTS';
+	if (tile?.contentType !== 'TILE_CONTENT_TYPE_VIDEO' && !short) return null;
 
-	const videoId = tile.contentId ?? tile.onSelectCommand?.watchEndpoint?.videoId;
+	const videoId =
+		tile.contentId ??
+		tile.onSelectCommand?.watchEndpoint?.videoId ??
+		tile.onSelectCommand?.reelWatchEndpoint?.videoId;
 	if (!videoId) return null;
 
 	// Each line's items, with any "812 views•10 months ago" run together split
@@ -809,9 +764,11 @@ function fromTile(tile: RawTile | undefined, channelId: string): BrowseVideo | n
 		publishedAt: null,
 		// Written "10K views" here, where every other listing says "10K".
 		viewCountText: views.replace(/\s*views?$/i, ''),
-		thumbnail: bestThumbnail(header?.thumbnail?.thumbnails) || thumbnailUrlForVideoId(videoId),
+		thumbnail:
+			bestThumbnail(header?.thumbnail?.thumbnails) ||
+			(short ? shortsThumbnailUrl(videoId) : thumbnailUrlForVideoId(videoId)),
 		liveNow: live,
-		type: live ? 'stream' : 'video',
+		type: short ? 'shortVideo' : live ? 'stream' : 'video',
 		collaboration: false
 	};
 }
@@ -839,9 +796,12 @@ class NoVideosShelf extends Error {}
  * is the one somebody is subscribed to; who else made it is a separate
  * question, answered by `getCollaborators` when somebody asks.
  */
-async function getChannelFromTelevision(
-	channelId: string
-): Promise<{ videos: BrowseVideo[]; collaborations: BrowseVideo[] }> {
+async function getChannelFromTelevision(channelId: string): Promise<{
+	videos: BrowseVideo[];
+	collaborations: BrowseVideo[];
+	shorts: BrowseVideo[];
+	streams: BrowseVideo[];
+}> {
 	const page = await rawRequest('/browse', { browseId: channelId, client: 'TV' });
 
 	const shelves = findAll<RawShelf>(page, 'shelfRenderer');
@@ -878,7 +838,23 @@ async function getChannelFromTelevision(
 		.filter((video): video is BrowseVideo => video !== null)
 		.map((video) => ({ ...video, collaboration: true }));
 
-	return { videos, collaborations };
+	// The same page has the channel's shorts and its past streams on shelves of
+	// their own, which the videos shelf leaves out. A short's tile says nothing
+	// of who made it or when: the name is the channel's, and the date comes from
+	// the channel's feed or not at all.
+	const ownTiles = (title: string) =>
+		tiles(shelf(title))
+			.map((tile) => fromTile(tile, channelId))
+			.filter((video): video is BrowseVideo => video !== null)
+			.map((video) => ({ ...video, author: video.author || name }));
+
+	const shorts = ownTiles(SHORTS_SHELF).filter((video) => video.type === 'shortVideo');
+	const streams = ownTiles(PAST_STREAMS_SHELF).map((video) => ({
+		...video,
+		type: 'stream' as const
+	}));
+
+	return { videos, collaborations, shorts, streams };
 }
 
 /** Text YouTube wraps in direction marks, which only get in the way here. */
@@ -1199,7 +1175,13 @@ function pause(ms: number): Promise<void> {
  */
 const FROM_THE_TAB = 'from-the-tab';
 
-type Fetched = { videos: BrowseVideo[]; collaborations?: BrowseVideo[]; next: string | null };
+type Fetched = {
+	videos: BrowseVideo[];
+	collaborations?: BrowseVideo[];
+	shorts?: BrowseVideo[];
+	streams?: BrowseVideo[];
+	next: string | null;
+};
 
 /**
  * A channel's newest, from YouTube.
@@ -1236,7 +1218,12 @@ async function fetchNewest(
 		} catch (error) {
 			if (isGone(error)) throw error;
 
-			return { ...(await fromTheTab()), collaborations: remembered?.collaborations };
+			return {
+				...(await fromTheTab()),
+				collaborations: remembered?.collaborations,
+				shorts: remembered?.shorts,
+				streams: remembered?.streams
+			};
 		}
 	}
 
@@ -1258,6 +1245,12 @@ type ChannelFeed = {
 	 * them. Only the videos tab has any.
 	 */
 	collaborations?: BrowseVideo[];
+	/**
+	 * The channel's newest shorts and past live streams, off the same page as
+	 * its videos. Only a feed of everything shows them.
+	 */
+	shorts?: BrowseVideo[];
+	streams?: BrowseVideo[];
 	/** Token for this channel's next page, or null once it is exhausted. */
 	next: string | null;
 	at: number;
@@ -1351,6 +1344,8 @@ async function fetchChannel(channelId: string, kind: FeedKind): Promise<ChannelF
 			const loaded: ChannelFeed = {
 				videos: fetched.videos.map(dated),
 				collaborations: fetched.collaborations?.map(dated),
+				shorts: fetched.shorts?.map(dated),
+				streams: fetched.streams?.map(dated),
 				next: fetched.next,
 				at: Date.now()
 			};
@@ -1830,7 +1825,18 @@ function mergeChannels(channels: { videos: BrowseVideo[] }[]): BrowseVideo[] {
  */
 export async function getFeed(
 	channelIds: string[],
-	options: { kind?: FeedKind; offset?: number; limit?: number; freshWithin?: number } = {}
+	options: {
+		kind?: FeedKind;
+		offset?: number;
+		limit?: number;
+		freshWithin?: number;
+		/**
+		 * With the videos, each channel's shorts and past live streams as well,
+		 * for a screen that sorts them out itself. Off the same page as the
+		 * videos, so it costs no requests.
+		 */
+		everything?: boolean;
+	} = {}
 ): Promise<FeedPage> {
 	keepFeeds();
 	lastFeedAskedAt = Date.now();
@@ -1888,9 +1894,23 @@ export async function getFeed(
 	// The channels' own lists go before their collaborations, so that where a
 	// video is in both - one subscribed channel uploaded it, another took part
 	// - the uploader's copy is the one kept.
+	const own = (channel: ChannelFeed): { videos: BrowseVideo[] } =>
+		options.everything && kind === 'videos'
+			? {
+					videos: [
+						...channel.videos,
+						...(channel.streams ?? []),
+						// A short the channel's feed did not date is older than its
+						// newest uploads, and with no date at all would be dealt in
+						// among this week's videos.
+						...(channel.shorts ?? []).filter((video) => video.publishedAt !== null)
+					]
+				}
+			: channel;
+
 	const merged = () =>
 		mergeChannels([
-			...answered.map((entry) => entry.channel),
+			...answered.map((entry) => own(entry.channel)),
 			...answered.map((entry) => ({ videos: entry.channel.collaborations ?? [] }))
 		]);
 
