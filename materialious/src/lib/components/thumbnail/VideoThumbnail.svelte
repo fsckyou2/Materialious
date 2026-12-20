@@ -318,7 +318,13 @@
 			onclick={onVideoSelected}
 		>
 			<div class="thumbnail-image">
+				<!-- A short's picture stands upright; it is shown whole inside a box
+				     the shape of everything else's, over a blurred copy of itself,
+				     so a short's card is no taller than a video's. -->
 				<div class:crop={thumbnailHeight > thumbnailWidth}>
+					{#if thumbnailHeight > thumbnailWidth && thumbnailImage.loaded}
+						<img class="backdrop" src={thumbnailImage.src} alt="" aria-hidden="true" />
+					{/if}
 					{#key thumbnailImage.attempt}
 						<img
 							class="responsive"
@@ -485,13 +491,23 @@
 	}
 
 	.crop img {
+		position: relative;
 		width: 100%;
 		height: 100%;
+		object-fit: contain;
+	}
+
+	.crop {
+		aspect-ratio: 16 / 9;
+		background: black;
+	}
+
+	.crop img.backdrop {
+		position: absolute;
+		inset: 0;
 		object-fit: cover;
-		clip-path: inset(10% 0 10% 0);
-		display: block;
-		transform: translateY(-15%);
-		margin-bottom: -22%;
+		filter: blur(16px) brightness(60%);
+		transform: scale(1.2);
 	}
 
 	.use-flex-column {
